@@ -1,0 +1,55 @@
+{
+  "name": "nevereatsoggywaffles",
+  "productName": "NeverEatSoggyWaffles",
+  "version": "0.1.0",
+  "author": {
+    "name": "heirofplums"
+  },
+  "main": "electron/main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "vite build && electron .",
+    "build:renderer": "vite build",
+    "electron": "electron .",
+    "generate:icons": "electron build/generate-icons.js",
+    "dist": "vite build && electron-builder"
+  },
+  "dependencies": {
+    "chokidar": "^3.6.0",
+    "iconv-lite": "^0.6.3",
+    "music-metadata": "^11.0.0",
+    "node-taglib-sharp": "^5.2.3",
+    "sql.js": "^1.11.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^36.0.0",
+    "electron-builder": "^25.1.8",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "com.nevereatsoggywaffles.app",
+    "productName": "NeverEatSoggyWaffles",
+    "publish": null,
+    "afterPack": "build/stamp-win-exe.js",
+    "files": ["electron/**", "dist/**", "package.json"],
+    "asarUnpack": ["node_modules/sql.js/**"],
+    "icon": "build/icon.png",
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "executableName": "NESW",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "shortcutName": "NESW",
+      "uninstallDisplayName": "NeverEatSoggyWaffles",
+      "include": "build/installer.nsh",
+      "multiLanguageInstaller": false,
+      "language": "1033"
+    },
+    "mac": { "target": "dmg", "icon": "build/icon.png" }
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+release/
+*.log
+
+# demo/recording copy of the app (square corners)
+NESW_DEMO/
