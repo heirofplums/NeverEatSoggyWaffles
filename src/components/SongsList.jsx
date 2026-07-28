@@ -5,7 +5,7 @@ import { tt } from '../i18n.js';
 import { IconMore, IconVol2 } from './icons.jsx';
 
 export default function SongsList({
-  tracks, onPlay, onContext, artVersion, playingKey, onDelete,
+  tracks, onPlay, onContext, artVersion, playingKey, playingIndex, onDelete,
   showAlbum = true, reorderable = false, onReorder, listKey
 }) {
   const [sel, setSel] = useState(() => new Set());
@@ -13,8 +13,11 @@ export default function SongsList({
   const dragIdx = useRef(null);          // indices being dragged (multi-select aware)
   const [dropLine, setDropLine] = useState(-1);
   const wrapRef = useRef(null);
+  const rowKey = (track, index) => track.plIndex == null
+    ? keyOf(track)
+    : `${keyOf(track)}:playlist-index:${track.plIndex}`;
 
-  useEffect(() => { setSel(new Set()); anchor.current = -1; }, [tracks.length && tracks[0] && keyOf(tracks[0])]); // eslint-disable-line
+  useEffect(() => { setSel(new Set()); anchor.current = -1; }, [tracks]);
 
   // pressing anywhere outside the rows — or hitting Esc — clears the selection
   // (context menus and modals don't count — they act ON the selection)
@@ -75,7 +78,7 @@ export default function SongsList({
     return () => document.removeEventListener('dragover', onDocDragOver);
   }, []);
 
-  const selected = () => tracks.filter(t => sel.has(keyOf(t)));
+  const selected = () => tracks.filter((t, i) => sel.has(rowKey(t, i)));
 
   useEffect(() => {
     const onKey = e => {
@@ -89,12 +92,12 @@ export default function SongsList({
   });
 
   const click = (e, i) => {
-    const k = keyOf(tracks[i]);
+    const k = rowKey(tracks[i], i);
     setSel(prev => {
       const s = new Set(e.ctrlKey || e.metaKey ? prev : []);
       if (e.shiftKey && anchor.current >= 0) {
         const [a, b] = [Math.min(anchor.current, i), Math.max(anchor.current, i)];
-        for (let j = a; j <= b; j++) s.add(keyOf(tracks[j]));
+        for (let j = a; j <= b; j++) s.add(rowKey(tracks[j], j));
       } else {
         if ((e.ctrlKey || e.metaKey) && prev.has(k)) s.delete(k); else s.add(k);
         anchor.current = i;
@@ -107,8 +110,9 @@ export default function SongsList({
     e.preventDefault();
     e.stopPropagation();
     let list = selected();
-    if (!sel.has(keyOf(tracks[i]))) {
-      setSel(new Set([keyOf(tracks[i])]));
+    const k = rowKey(tracks[i], i);
+    if (!sel.has(k)) {
+      setSel(new Set([k]));
       anchor.current = i;
       list = [tracks[i]];
     }
@@ -123,8 +127,8 @@ export default function SongsList({
   const dragStart = (e, i) => {
     // dragging a selected row carries the WHOLE selection; otherwise just the row
     let idxs;
-    if (sel.has(keyOf(tracks[i]))) {
-      idxs = tracks.map((t, j) => (sel.has(keyOf(t)) ? j : -1)).filter(j => j >= 0);
+    if (sel.has(rowKey(tracks[i], i))) {
+      idxs = tracks.map((t, j) => (sel.has(rowKey(t, j)) ? j : -1)).filter(j => j >= 0);
     } else {
       idxs = [i];
     }
@@ -167,12 +171,16 @@ export default function SongsList({
         } : undefined}
         onDrop={reorderable ? e => { e.preventDefault(); doReorder(tracks.length); } : undefined}
         onDragLeave={reorderable ? () => setDropLine(d => (d === tracks.length ? -1 : d)) : undefined}>
-      <VirtualList items={tracks} rowHeight={44} tailPad={reorderable ? 26 : 0} listKey={listKey} render={(t, i) => (
+      <VirtualList items={tracks} rowHeight={44} tailPad={reorderable ? 26 : 0} listKey={listKey} render={(t, i) => {
+        const isPlaying = Number.isInteger(playingIndex)
+          ? playingIndex === i
+          : playingKey === keyOf(t);
+        return (
         <div
           className={'row' + cls +
             (i % 2 === 1 ? ' odd' : '') +
-            (sel.has(keyOf(t)) ? ' sel' : '') +
-            (playingKey === keyOf(t) ? ' playing' : '') +
+            (sel.has(rowKey(t, i)) ? ' sel' : '') +
+            (isPlaying ? ' playing' : '') +
             (t.missing ? ' missing' : '') +
             (dropLine === i ? ' reorder-line' : '') +
             (dropLine === tracks.length && i === tracks.length - 1 ? ' reorder-line-end' : '')}
@@ -194,7 +202,7 @@ export default function SongsList({
           <div className="c-title">
             <div className="thumb" style={artUrl(t, artVersion)
               ? { backgroundImage: `url("${artUrl(t, artVersion)}")` } : {}}>
-              {playingKey === keyOf(t) && <span className="thumb-playing"><IconVol2 size={13} /></span>}
+              {isPlaying && <span className="thumb-playing"><IconVol2 size={13} /></span>}
             </div>
             <span title={t.title}>{t.title}{t.missing ? tt(' (파일 없음)', ' (missing)') : ''}</span>
           </div>
@@ -207,7 +215,8 @@ export default function SongsList({
             <IconMore size={15} />
           </button>
         </div>
-      )} />
+      );
+      }} />
       </div>
     </>
   );

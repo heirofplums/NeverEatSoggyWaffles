@@ -43,6 +43,25 @@ const loadStoredVolume = (key, fallback) => {
   }
 };
 
+const GAPLESS_LEAD_SECONDS = 0.02;
+const sequentialNext = player => {
+  if (!player.queue.length || player.index < 0 || player.shuffle || player.repeat === 'one') return null;
+  let index = player.index + 1;
+  if (index >= player.queue.length) {
+    if (player.repeat !== 'all') return null;
+    index = 0;
+  }
+  if (index === player.index) return null;
+  const track = player.queue[index];
+  return track ? { index, track } : null;
+};
+const sameAlbum = (a, b) => {
+  if (!a || !b || a.libId !== b.libId) return false;
+  if (a.artkey && b.artkey) return a.artkey === b.artkey;
+  return !!a.album && a.album === b.album
+    && (a.albumartist || a.artist || '') === (b.albumartist || b.artist || '');
+};
+
 // ---- sorting helpers: ignore leading special characters / glyphs ----
 // Names are grouped by the SCRIPT of their first real character so different
 // writing systems never interleave (e.g. Chinese-prefixed names no longer pop
@@ -225,13 +244,33 @@ export default function App() {
   // ---- player ----
   const initialVolume = useRef(loadStoredVolume('hy-volume', 1)).current;
   const audioRef = useRef(null);
+  const audioDecksRef = useRef([null, null]);
+  const activeDeckRef = useRef(0);
+  const deckKeysRef = useRef([null, null]);
+  const pendingGaplessRef = useRef(null);
+  const gaplessCommittedKeyRef = useRef(null);
+  const gaplessTimerRef = useRef(null);
+  const scheduleGaplessRef = useRef(() => {});
   const prevVol = useRef(loadStoredVolume('hy-volume-before-mute', initialVolume || 1));
   const [player, setPlayer] = useState({
     queue: [], index: -1, playing: false, time: 0, dur: 0,
-    volume: initialVolume, shuffle: false, repeat: 'off'
+    volume: initialVolume, shuffle: false, repeat: 'off', queueSource: null
   });
+  const playerRef = useRef(player);
+  playerRef.current = player;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const bindAudioDeck = useCallback((slot, node) => {
+    audioDecksRef.current[slot] = node;
+    if (node) node.volume = initialVolume;
+    if (activeDeckRef.current === slot) audioRef.current = node;
+  }, [initialVolume]);
+  const setAudioDeck0 = useCallback(node => bindAudioDeck(0, node), [bindAudioDeck]);
+  const setAudioDeck1 = useCallback(node => bindAudioDeck(1, node), [bindAudioDeck]);
+
   useEffect(() => {
-    if (audioRef.current) audioRef.current.volume = initialVolume;
+    audioDecksRef.current.forEach(a => { if (a) a.volume = initialVolume; });
   }, [initialVolume]);
   const current = player.queue[player.index] || null;
   const currentKey = current ? keyOf(current) : null;
@@ -240,19 +279,109 @@ export default function App() {
   const playingRef = useRef(player.playing);
   playingRef.current = player.playing;
 
-  useEffect(() => {
-    const a = audioRef.current;
+  const cancelGaplessHandoff = useCallback(() => {
+    if (gaplessTimerRef.current) clearTimeout(gaplessTimerRef.current);
+    gaplessTimerRef.current = null;
+    const pending = pendingGaplessRef.current;
+    pendingGaplessRef.current = null;
+    if (!pending || pending.toSlot === activeDeckRef.current) return;
+    const standby = audioDecksRef.current[pending.toSlot];
+    if (!standby) return;
+    standby.pause();
+    try { standby.currentTime = 0; } catch {}
+  }, []);
+
+  const clearAudioDeck = useCallback(slot => {
+    const a = audioDecksRef.current[slot];
+    deckKeysRef.current[slot] = null;
     if (!a) return;
-    if (current) {
-      a.src = mediaUrl(current);
-      // only start playing if playback is actually intended — pressing
-      // next/back while paused just loads the new track, it doesn't play it
-      if (playingRef.current) a.play().catch(() => {});
-    } else {
-      a.removeAttribute('src');
-      a.load();
+    a.pause();
+    a.loop = false;
+    a.muted = false;
+    a.removeAttribute('src');
+    a.load();
+  }, []);
+
+  const prepareAudioDeck = useCallback((slot, track) => {
+    const a = audioDecksRef.current[slot];
+    if (!a || !track) return false;
+    const trackKey = keyOf(track);
+    if (deckKeysRef.current[slot] !== trackKey) {
+      a.pause();
+      a.loop = false;
+      a.muted = false;
+      try { a.currentTime = 0; } catch {}
+      try {
+        a.src = mediaUrl(track);
+        deckKeysRef.current[slot] = trackKey;
+        a.load();
+      } catch {
+        deckKeysRef.current[slot] = null;
+        return false;
+      }
     }
-  }, [currentKey]); // eslint-disable-line
+    a.volume = playerRef.current.volume;
+    a.playbackRate = Number(settingsRef.current.playSpeed) || 1;
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const decks = audioDecksRef.current;
+    if (!current) {
+      cancelGaplessHandoff();
+      gaplessCommittedKeyRef.current = null;
+      activeDeckRef.current = 0;
+      audioRef.current = decks[0];
+      clearAudioDeck(0);
+      clearAudioDeck(1);
+      return;
+    }
+
+    const committed = gaplessCommittedKeyRef.current === currentKey;
+    if (!committed) cancelGaplessHandoff();
+
+    const previousSlot = activeDeckRef.current;
+    let targetSlot = deckKeysRef.current.findIndex(k => k === currentKey);
+    if (targetSlot < 0) {
+      targetSlot = deckKeysRef.current[previousSlot] == null ? previousSlot : 1 - previousSlot;
+      if (!prepareAudioDeck(targetSlot, current)) return;
+    }
+
+    const target = decks[targetSlot];
+    if (!target) return;
+    const preservePosition = committed && targetSlot === previousSlot;
+    gaplessCommittedKeyRef.current = null;
+
+    activeDeckRef.current = targetSlot;
+    audioRef.current = target;
+    if (targetSlot !== previousSlot) decks[previousSlot]?.pause();
+    target.loop = playerRef.current.repeat === 'one';
+    target.muted = false;
+    target.volume = playerRef.current.volume;
+    target.playbackRate = Number(settingsRef.current.playSpeed) || 1;
+    if (!preservePosition) {
+      try { target.currentTime = 0; } catch {}
+    }
+
+    // Only start if playback is intended. Next/back while paused merely loads
+    // the selected track, matching the existing player behavior.
+    if (playingRef.current) target.play().catch(() => {});
+    else target.pause();
+  }, [currentKey, cancelGaplessHandoff, clearAudioDeck, prepareAudioDeck]); // eslint-disable-line
+
+  useEffect(() => {
+    if (!current) return;
+    cancelGaplessHandoff();
+    const next = sequentialNext(player);
+    const standbySlot = 1 - activeDeckRef.current;
+    if (!next) {
+      clearAudioDeck(standbySlot);
+      return;
+    }
+    prepareAudioDeck(standbySlot, next.track);
+    scheduleGaplessRef.current();
+  }, [currentKey, player.queue, player.index, player.shuffle, player.repeat,
+    cancelGaplessHandoff, clearAudioDeck, prepareAudioDeck]); // eslint-disable-line
 
   useEffect(() => {
     if (!current) return;
@@ -295,16 +424,17 @@ export default function App() {
     return { ...p, queue };
   });
 
-  const playTracks = (list, idx) => {
+  const playTracks = (list, idx, queueSource = null) => {
     const playable = list.filter(t => !t.missing);
     const target = list[idx];
-    const i = playable.findIndex(t => keyOf(t) === keyOf(target));
+    const i = playable.indexOf(target);
     if (i < 0) return;
+    cancelGaplessHandoff();
     // pressing Play on the track that's already current must restart it from 0 —
     // the queue/index don't change, so the currentKey effect won't refire
     const a = audioRef.current;
     if (a && currentKey === keyOf(playable[i])) { a.currentTime = 0; a.play().catch(() => {}); }
-    setPlayer(p => ({ ...p, queue: playable, index: i, playing: true }));
+    setPlayer(p => ({ ...p, queue: playable, index: i, playing: true, queueSource }));
   };
   const toggle = () => {
     const a = audioRef.current;
@@ -312,6 +442,7 @@ export default function App() {
     if (a.paused) { a.play().catch(() => {}); } else { a.pause(); }
   };
   const step = useCallback((dir, forcePlay = false) => {
+    cancelGaplessHandoff();
     setPlayer(p => {
       if (!p.queue.length) return p;
       const a = audioRef.current;
@@ -344,13 +475,14 @@ export default function App() {
       const c = p.queue[i];
       return { ...p, index: i, playing: wantPlay, time: 0, dur: (c && c.duration) || 0 };
     });
-  }, []);
+  }, [cancelGaplessHandoff]);
   // "Prev" is press-aware: the first press restarts the current track from the
   // top; pressing again (while it's back near the start) jumps to the previous
   // track. Repeat mode does NOT change this — 'repeat one' only loops a track
   // when it FINISHES on its own (see onEnded); an explicit Prev still moves.
   const PREV_RESTART_SEC = 3;
   const handlePrev = useCallback(() => {
+    cancelGaplessHandoff();
     const a = audioRef.current;
     setPlayer(p => {
       if (!p.queue.length || p.index < 0) return p;
@@ -375,10 +507,10 @@ export default function App() {
       const c = p.queue[i];
       return { ...p, index: i, playing: wantPlay, time: 0, dur: (c && c.duration) || 0 };
     });
-  }, []);
+  }, [cancelGaplessHandoff]);
   const onEnded = () => {
     const a = audioRef.current;
-    if (player.repeat === 'one' && a) { a.currentTime = 0; a.play().catch(() => {}); return; }
+    if (playerRef.current.repeat === 'one' && a) { a.currentTime = 0; a.play().catch(() => {}); return; }
     step(1, true); // song finished on its own — roll straight into the next
   };
   // Hardware media keys forwarded from the main process (Fn+F5 etc.).
@@ -393,12 +525,15 @@ export default function App() {
       // stop = full stop: clear the current track & queue entirely (now-pill
       // shows "Not Playing", Windows media session goes away)
       if (a) { a.pause(); a.currentTime = 0; }
-      setPlayer(p => ({ ...p, queue: [], index: -1, playing: false, time: 0, dur: 0 }));
+      setPlayer(p => ({ ...p, queue: [], index: -1, playing: false, time: 0, dur: 0, queueSource: null }));
     }
   };
   useEffect(() => api.on('media:key', k => mediaKeyRef.current(k)), []);
 
-  const seek = t => { if (audioRef.current) audioRef.current.currentTime = t; };
+  const seek = t => {
+    cancelGaplessHandoff();
+    if (audioRef.current) audioRef.current.currentTime = t;
+  };
   const setVolume = v => {
     const next = clampVolume(v);
     if (next > 0) {
@@ -406,7 +541,7 @@ export default function App() {
       try { localStorage.setItem('hy-volume-before-mute', String(next)); } catch {}
     }
     try { localStorage.setItem('hy-volume', String(next)); } catch {}
-    if (audioRef.current) audioRef.current.volume = next;
+    audioDecksRef.current.forEach(a => { if (a) a.volume = next; });
     setPlayer(p => ({ ...p, volume: next }));
   };
   const muteToggle = () => {
@@ -420,6 +555,7 @@ export default function App() {
       try { navigator.mediaSession.setActionHandler(action, handler); } catch {}
     };
     const moveBy = seconds => {
+      cancelGaplessHandoff();
       const a = audioRef.current;
       if (!a) return;
       const dur = isFinite(a.duration) ? a.duration : 0;
@@ -433,6 +569,7 @@ export default function App() {
     set('seekbackward', (e = {}) => moveBy(-(e.seekOffset || 10)));
     set('seekforward', (e = {}) => moveBy(e.seekOffset || 10));
     set('seekto', (e = {}) => {
+      cancelGaplessHandoff();
       const a = audioRef.current;
       if (a && Number.isFinite(e.seekTime)) a.currentTime = e.seekTime;
     });
@@ -441,7 +578,7 @@ export default function App() {
       ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward', 'seekforward', 'seekto']
         .forEach(action => set(action, null));
     };
-  }, [step, handlePrev]);
+  }, [step, handlePrev, cancelGaplessHandoff]);
 
   useEffect(() => {
     if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
@@ -534,12 +671,18 @@ export default function App() {
     }
   };
   const ensureEqGraph = () => {
-    if (eqGraph.current || !audioRef.current) return;
+    const decks = audioDecksRef.current;
+    if (eqGraph.current || decks.some(a => !a)) return;
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       const ctx = new Ctx();
-      const src = ctx.createMediaElementSource(audioRef.current);
-      let prev = src;
+      const input = ctx.createGain();
+      const sources = decks.map(a => {
+        const source = ctx.createMediaElementSource(a);
+        source.connect(input);
+        return source;
+      });
+      let prev = input;
       const filters = EQ_FREQS.map(f => {
         const b = ctx.createBiquadFilter();
         b.type = 'peaking';
@@ -555,13 +698,160 @@ export default function App() {
       prev.connect(compressor);
       compressor.connect(regulatorGain);
       regulatorGain.connect(ctx.destination);
-      eqGraph.current = { ctx, filters, compressor, regulatorGain };
+      eqGraph.current = { ctx, sources, input, filters, compressor, regulatorGain };
       filters.forEach((b, i) => { b.gain.value = eq.gains[i] || 0; });
       applySoundRegulator(eqGraph.current, !!settings.soundRegulator);
       const id = settings.audioDevice && settings.audioDevice !== 'auto' ? settings.audioDevice : '';
       if (ctx.setSinkId) { try { ctx.setSinkId(id).catch(() => {}); } catch {} }
     } catch (err) { console.error('EQ init failed', err); }
   };
+
+  const gaplessCandidate = () => {
+    const p = playerRef.current;
+    const fromSlot = activeDeckRef.current;
+    const active = audioDecksRef.current[fromSlot];
+    const next = sequentialNext(p);
+    const currentTrack = p.queue[p.index];
+    if (!active || !next || !sameAlbum(currentTrack, next.track)) return null;
+
+    const toSlot = 1 - fromSlot;
+    const standby = audioDecksRef.current[toSlot];
+    const key = keyOf(next.track);
+    if (!standby || deckKeysRef.current[toSlot] !== key || standby.readyState < 3) return null;
+    if (active.paused || active.ended || active.seeking || active.muted) return null;
+    const duration = active.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return null;
+    return { p, active, standby, fromSlot, toSlot, next, key, duration };
+  };
+
+  const beginGaplessHandoff = () => {
+    if (pendingGaplessRef.current) return;
+    const candidate = gaplessCandidate();
+    if (!candidate) return;
+    const { p, active, standby, fromSlot, toSlot, next, key, duration } = candidate;
+    const rate = Math.max(0.01, active.playbackRate || 1);
+    const remaining = (duration - active.currentTime) / rate;
+    if (remaining > GAPLESS_LEAD_SECONDS + 0.012) {
+      scheduleGaplessRef.current();
+      return;
+    }
+    if (remaining <= 0) return;
+
+    const handoff = { fromSlot, toSlot, fromIndex: p.index, nextIndex: next.index, key };
+    pendingGaplessRef.current = handoff;
+    standby.loop = false;
+    standby.muted = false;
+    standby.volume = active.volume;
+    standby.playbackRate = active.playbackRate;
+    try { standby.currentTime = 0; } catch {}
+    ensureEqGraph();
+    if (eqGraph.current) eqGraph.current.ctx.resume().catch(() => {});
+    const started = standby.play();
+    if (started?.catch) {
+      started.catch(() => {
+        if (pendingGaplessRef.current === handoff) cancelGaplessHandoff();
+      });
+    }
+  };
+
+  const scheduleGaplessHandoff = () => {
+    if (gaplessTimerRef.current) clearTimeout(gaplessTimerRef.current);
+    gaplessTimerRef.current = null;
+    if (pendingGaplessRef.current) return;
+    const candidate = gaplessCandidate();
+    if (!candidate) return;
+    const rate = Math.max(0.01, candidate.active.playbackRate || 1);
+    const remaining = (candidate.duration - candidate.active.currentTime) / rate;
+    if (remaining <= 0) return;
+    const delay = Math.max(0, (remaining - GAPLESS_LEAD_SECONDS) * 1000);
+    gaplessTimerRef.current = setTimeout(() => {
+      gaplessTimerRef.current = null;
+      beginGaplessHandoff();
+    }, delay);
+  };
+  scheduleGaplessRef.current = scheduleGaplessHandoff;
+
+  useEffect(() => () => cancelGaplessHandoff(), [cancelGaplessHandoff]);
+
+  const handleDeckPlay = slot => {
+    if (slot !== activeDeckRef.current) return;
+    ensureEqGraph();
+    if (eqGraph.current) eqGraph.current.ctx.resume().catch(() => {});
+    setPlayer(p => ({ ...p, playing: true }));
+    scheduleGaplessHandoff();
+  };
+  const handleDeckPause = (slot, e) => {
+    if (slot !== activeDeckRef.current || e.currentTarget.ended) return;
+    cancelGaplessHandoff();
+    setPlayer(p => ({ ...p, playing: false }));
+  };
+  const handleDeckTimeUpdate = (slot, e) => {
+    if (slot !== activeDeckRef.current) return;
+    const audio = e.currentTarget;
+    const time = audio.currentTime;
+    const duration = audio.duration;
+    setPlayer(p => {
+      const c = p.queue[p.index];
+      const d = Number.isFinite(duration)
+        ? duration
+        : ((c && c.duration) || 0);
+      return { ...p, time, dur: d };
+    });
+    scheduleGaplessHandoff();
+  };
+  const handleDeckMetadata = (slot, e) => {
+    if (slot !== activeDeckRef.current) {
+      scheduleGaplessHandoff();
+      return;
+    }
+    const d = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
+    setPlayer(p => ({ ...p, dur: d || p.dur }));
+    scheduleGaplessHandoff();
+  };
+  const handleDeckEnded = slot => {
+    if (slot !== activeDeckRef.current) return;
+    const pending = pendingGaplessRef.current;
+    if (pending && pending.fromSlot === slot) {
+      const p = playerRef.current;
+      const next = sequentialNext(p);
+      const target = audioDecksRef.current[pending.toSlot];
+      const valid = next
+        && next.index === pending.nextIndex
+        && keyOf(next.track) === pending.key
+        && deckKeysRef.current[pending.toSlot] === pending.key
+        && target;
+      if (valid) {
+        pendingGaplessRef.current = null;
+        activeDeckRef.current = pending.toSlot;
+        audioRef.current = target;
+        gaplessCommittedKeyRef.current = pending.key;
+        target.muted = false;
+        if (target.paused) target.play().catch(() => {});
+        const d = Number.isFinite(target.duration) ? target.duration : (next.track.duration || 0);
+        setPlayer(state => ({
+          ...state,
+          index: pending.nextIndex,
+          playing: true,
+          time: target.currentTime,
+          dur: d
+        }));
+        return;
+      }
+      cancelGaplessHandoff();
+    }
+    onEnded();
+  };
+  const handleDeckError = slot => {
+    if (slot !== activeDeckRef.current) {
+      if (pendingGaplessRef.current?.toSlot === slot) cancelGaplessHandoff();
+      deckKeysRef.current[slot] = null;
+      return;
+    }
+    const p = playerRef.current;
+    const failed = p.queue[p.index];
+    if (failed) showToast(tt('재생할 수 없습니다: ', 'Cannot play: ') + (failed.title || ''));
+  };
+
   useEffect(() => {
     const g = eqGraph.current;
     if (g) g.filters.forEach((b, i) => { b.gain.value = eq.gains[i] || 0; });
@@ -574,13 +864,10 @@ export default function App() {
   const langInit = useRef(true);
   useEffect(() => {
     if (langInit.current) { langInit.current = false; return; }
-    const a = audioRef.current;
-    if (a) {
-      a.pause();
-      a.removeAttribute('src');
-      a.load();
-    }
-    setPlayer(p => ({ ...p, queue: [], index: -1, playing: false, time: 0, dur: 0 }));
+    cancelGaplessHandoff();
+    clearAudioDeck(0);
+    clearAudioDeck(1);
+    setPlayer(p => ({ ...p, queue: [], index: -1, playing: false, time: 0, dur: 0, queueSource: null }));
     setRightPanel(null);
     setCtxMenu(null);
   }, [settings.language]); // eslint-disable-line
@@ -768,15 +1055,23 @@ export default function App() {
 
   // base playback speed
   useEffect(() => {
-    const a = audioRef.current;
-    if (a) a.playbackRate = Number(settings.playSpeed) || 1;
+    const rate = Number(settings.playSpeed) || 1;
+    audioDecksRef.current.forEach(a => { if (a) a.playbackRate = rate; });
+    scheduleGaplessRef.current();
   }, [settings.playSpeed, currentKey]);
+
+  useEffect(() => {
+    audioDecksRef.current.forEach((a, slot) => {
+      if (a) a.loop = slot === activeDeckRef.current && player.repeat === 'one';
+    });
+  }, [player.repeat, currentKey]);
 
   // route output to the selected device ('auto' follows the Windows default)
   useEffect(() => {
     const id = settings.audioDevice && settings.audioDevice !== 'auto' ? settings.audioDevice : '';
-    const a = audioRef.current;
-    if (a && a.setSinkId) a.setSinkId(id).catch(() => {});
+    audioDecksRef.current.forEach(a => {
+      if (a && a.setSinkId) a.setSinkId(id).catch(() => {});
+    });
     const g = eqGraph.current;
     if (g && g.ctx.setSinkId) { try { g.ctx.setSinkId(id).catch(() => {}); } catch {} }
   }, [settings.audioDevice, currentKey]);
@@ -933,7 +1228,7 @@ export default function App() {
   const openTrackContext = (e, list, opts = {}) => {
     const single = list.length === 1 ? list[0] : null;
     const items = [];
-    items.push({ label: tt('재생', 'Play'), onClick: () => playTracks(list, 0) });
+    items.push({ label: tt('재생', 'Play'), onClick: () => playTracks(list, 0, opts.queueSource || null) });
     if (single) {
       items.push({ label: tt('정보 보기', 'Get Info'), onClick: () => setModal({ kind: 'trackInfo', track: single }) });
     } else {
@@ -967,13 +1262,17 @@ export default function App() {
   const ffRaf = useRef(0);
   const onFF = active => {
     cancelAnimationFrame(ffRaf.current);
+    if (active) cancelGaplessHandoff();
     const a = audioRef.current;
     const sp = Number(settings.ffSpeed) || 2;
     if (a) {
       a.muted = !!active;   // fast-forward is silent now
       a.playbackRate = active ? sp : (Number(settings.playSpeed) || 1);
     }
-    if (!active || !a) return;
+    if (!active || !a) {
+      if (!active) scheduleGaplessRef.current();
+      return;
+    }
     let last = performance.now();
     const step = now => {
       const a = audioRef.current;
@@ -993,8 +1292,12 @@ export default function App() {
   const rwRaf = useRef(0);
   const onRW = active => {
     cancelAnimationFrame(rwRaf.current);
+    if (active) cancelGaplessHandoff();
     if (audioRef.current) audioRef.current.muted = !!active;   // rewind is silent now
-    if (!active) return;
+    if (!active) {
+      scheduleGaplessRef.current();
+      return;
+    }
     const sp = Number(settings.ffSpeed) || 2;
     let last = performance.now();
     const step = now => {
@@ -1014,6 +1317,8 @@ export default function App() {
   const onScrub = active => {
     const a = audioRef.current;
     if (a) a.muted = !!active;
+    if (active) cancelGaplessHandoff();
+    else scheduleGaplessRef.current();
   };
 
   const playlistSub = list => {
@@ -1086,6 +1391,8 @@ export default function App() {
     onContext: openTrackContext,
     artVersion,
     playingKey: currentKey,
+    playingTrack: current,
+    playingSource: player.queueSource,
     onDelete: requestDeleteFiles
   };
 
@@ -1180,6 +1487,7 @@ export default function App() {
     content = pl ? (
       <PlaylistView playlist={pl} {...listProps}
         openContext={openTrackContext}
+        openOptions={(pos, items) => setCtxMenu({ x: pos.clientX, y: pos.clientY, items })}
         startRenaming={!!view.rename}
         onChanged={async () => setPlaylists(await api.playlists())}
         onDeleted={async () => { setPlaylists(await api.playlists()); setView({ type: 'songs' }); }}
@@ -1310,21 +1618,32 @@ export default function App() {
           close={() => setModal(null)} />)}
     </div>
     <audio
-      ref={audioRef}
+      ref={setAudioDeck0}
+      preload="auto"
       crossOrigin="anonymous"
-      onPlay={() => {
-        ensureEqGraph();
-        if (eqGraph.current) eqGraph.current.ctx.resume().catch(() => {});
-        setPlayer(p => ({ ...p, playing: true }));
-      }}
-      onPause={() => setPlayer(p => ({ ...p, playing: false }))}
-      onTimeUpdate={e => setPlayer(p => {
-        const c = p.queue[p.index];
-        const d = isFinite(e.target.duration) ? e.target.duration : ((c && c.duration) || 0);
-        return { ...p, time: e.target.currentTime, dur: d };
-      })}
-      onEnded={onEnded}
-      onError={() => current && showToast(tt('재생할 수 없습니다: ', 'Cannot play: ') + (current.title || ''))}
+      onPlay={() => handleDeckPlay(0)}
+      onPause={e => handleDeckPause(0, e)}
+      onTimeUpdate={e => handleDeckTimeUpdate(0, e)}
+      onLoadedMetadata={e => handleDeckMetadata(0, e)}
+      onDurationChange={e => handleDeckMetadata(0, e)}
+      onCanPlay={() => scheduleGaplessRef.current()}
+      onSeeked={() => scheduleGaplessRef.current()}
+      onEnded={() => handleDeckEnded(0)}
+      onError={() => handleDeckError(0)}
+    />
+    <audio
+      ref={setAudioDeck1}
+      preload="auto"
+      crossOrigin="anonymous"
+      onPlay={() => handleDeckPlay(1)}
+      onPause={e => handleDeckPause(1, e)}
+      onTimeUpdate={e => handleDeckTimeUpdate(1, e)}
+      onLoadedMetadata={e => handleDeckMetadata(1, e)}
+      onDurationChange={e => handleDeckMetadata(1, e)}
+      onCanPlay={() => scheduleGaplessRef.current()}
+      onSeeked={() => scheduleGaplessRef.current()}
+      onEnded={() => handleDeckEnded(1)}
+      onError={() => handleDeckError(1)}
     />
     </React.Fragment>
   );

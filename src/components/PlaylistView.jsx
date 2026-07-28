@@ -3,11 +3,11 @@ import SongsList from './SongsList.jsx';
 import { Collage } from './Sidebar.jsx';
 import { api, fmtTotal } from '../api.js';
 import { tt } from '../i18n.js';
-import { IconPencil, IconTrash, IconPlay, IconShuffle } from './icons.jsx';
+import { IconMore, IconPlay, IconShuffle } from './icons.jsx';
 
 export default function PlaylistView({
-  playlist, onPlay, openContext, artVersion, playingKey,
-  onChanged, onDeleted, showToast, startRenaming, onDeleteFiles
+  playlist, onPlay, openContext, openOptions, artVersion, playingKey,
+  playingTrack, playingSource, onChanged, onDeleted, showToast, startRenaming, onDeleteFiles
 }) {
   const playlistKey = `${playlist.libId}:${playlist.id}`;
   const loadSeq = useRef(0);
@@ -18,6 +18,7 @@ export default function PlaylistView({
   const displayPlaylist = tracksReady ? playlist : (trackState.playlist || playlist);
   const displayKey = `${displayPlaylist.libId}:${displayPlaylist.id}`;
   const tracks = trackState.tracks;
+  const queueSource = { type: 'playlist', key: playlistKey };
 
   const load = useCallback(async () => {
     const key = playlistKey;
@@ -35,7 +36,24 @@ export default function PlaylistView({
   }, [displayKey, displayPlaylist.name, startRenaming, tracksReady]);
 
   const totalSec = useMemo(() => tracks.reduce((s, t) => s + (t.duration || 0), 0), [tracks]);
+  const duplicateIndices = useMemo(() => {
+    const seen = new Set();
+    const later = [];
+    for (const track of tracks) {
+      const path = String(track.relpath || '').replace(/\\/g, '/').normalize('NFC').toLowerCase();
+      if (!path) continue;
+      const identity = `${track.libId}:${path}`;
+      if (seen.has(identity)) later.push(track.plIndex);
+      else seen.add(identity);
+    }
+    return later;
+  }, [tracks]);
   const displayCount = trackState.key ? tracks.length : displayPlaylist.count;
+  const sourceMatches = playingSource?.type === 'playlist' && playingSource.key === playlistKey;
+  const playingIndex = sourceMatches && playingTrack
+    ? tracks.findIndex(t => t.plIndex === playingTrack.plIndex
+      && t.libId === playingTrack.libId && t.relpath === playingTrack.relpath)
+    : -1;
 
   const commitRename = async () => {
     setRenaming(false);
@@ -51,6 +69,18 @@ export default function PlaylistView({
     if (!tracksReady) return;
     await api.removeFromPlaylist(playlist.libId, playlist.id, list.map(t => t.plIndex));
     await load(); onChanged();
+  };
+
+  const removeDuplicates = async () => {
+    if (!tracksReady || !duplicateIndices.length) return;
+    await api.removeFromPlaylist(playlist.libId, playlist.id, duplicateIndices);
+    await load();
+    onChanged();
+    const count = duplicateIndices.length;
+    showToast(tt(
+      `나중에 나온 중복 노래 ${count}곡을 제거했습니다`,
+      `Removed ${count} later duplicate song${count === 1 ? '' : 's'}`
+    ));
   };
 
   const reorder = async (from, to) => {
@@ -74,7 +104,23 @@ export default function PlaylistView({
       const j = Math.floor(Math.random() * (i + 1));
       [q[i], q[j]] = [q[j], q[i]];
     }
-    if (q.length) onPlay(q, 0);
+    if (q.length) onPlay(q, 0, queueSource);
+  };
+
+  const playFromPlaylist = (list, index) => onPlay(list, index, queueSource);
+
+  const openPlaylistOptions = e => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    openOptions({ clientX: rect.left, clientY: rect.bottom + 4 }, [
+      { label: tt('이름 변경', 'Rename Playlist'), onClick: () => setRenaming(true) },
+      {
+        label: tt('중복 노래 제거', 'Remove Duplicate Songs'),
+        disabled: !tracksReady || !duplicateIndices.length,
+        onClick: removeDuplicates
+      },
+      { sep: true },
+      { label: tt('플레이리스트 삭제', 'Delete Playlist'), danger: true, onClick: del }
+    ]);
   };
 
   return (
@@ -103,25 +149,27 @@ export default function PlaylistView({
           </div>
           <div className="pl-actions">
             <button className="btn primary btn-ico" disabled={!tracksReady || !tracks.length}
-              onClick={() => onPlay(tracks, 0)}><IconPlay size={13} /> {tt('재생', 'Play')}</button>
+              onClick={() => playFromPlaylist(tracks, 0)}><IconPlay size={13} /> {tt('재생', 'Play')}</button>
             <button className="btn primary btn-ico" disabled={!tracksReady || !tracks.length}
               onClick={shufflePlay}><IconShuffle size={13} /> {tt('임의 재생', 'Shuffle')}</button>
             <span style={{ flex: 1 }} />
-            <button className="btn-icon" title={tt('이름 변경', 'Rename')} disabled={!tracksReady} onClick={() => setRenaming(true)}><IconPencil /></button>
-            <button className="btn-icon" title={tt('플레이리스트 삭제', 'Delete Playlist')} disabled={!tracksReady} onClick={del}><IconTrash /></button>
+            <button className="btn-icon" title={tt('플레이리스트 옵션', 'Playlist Options')}
+              disabled={!tracksReady} onClick={openPlaylistOptions}><IconMore /></button>
           </div>
         </div>
       </div>
       <div className="view-body">
         <SongsList
           tracks={tracks}
-          onPlay={tracksReady ? onPlay : () => {}}
+          onPlay={tracksReady ? playFromPlaylist : () => {}}
           onContext={(e, list) => tracksReady && openContext(e, list, {
             onRemove: () => removeSelected(list),
-            playlistView: true
+            playlistView: true,
+            queueSource
           })}
           artVersion={artVersion}
           playingKey={playingKey}
+          playingIndex={playingIndex}
           listKey={displayKey}
           reorderable={tracksReady}
           onReorder={tracksReady ? reorder : undefined}
