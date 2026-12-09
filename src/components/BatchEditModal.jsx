@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import Modal from './Modal.jsx';
+import GenreInput from './GenreInput.jsx';
 import { api } from '../api.js';
 import { tt } from '../i18n.js';
 
@@ -76,10 +77,12 @@ export default function BatchEditModal({ tracks, close, onSaved }) {
                   onChange={e => setEnabled(s => ({ ...s, [k]: e.target.checked }))} />
                 {tt(ko, en)}{common(k) === null && tt(' (여러 값)', ' (mixed)')}
               </label>
-              <input value={form[k]} disabled={!enabled[k]}
+              {k === 'genre' ? <GenreInput value={form[k]} disabled={!enabled[k]}
+                placeholder={common(k) === null ? tt('여러 값', 'Mixed') : ''}
+                onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} /> : <input value={form[k]} disabled={!enabled[k]}
                 list={{ genre: 'dl-genre', artist: 'dl-artist', albumartist: 'dl-albumartist', album: 'dl-album' }[k]}
                 placeholder={common(k) === null ? tt('여러 값', 'Mixed') : ''}
-                onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />
+                onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />}
             </div>
           ))}
         </div>

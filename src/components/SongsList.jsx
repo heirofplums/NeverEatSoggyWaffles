@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import VirtualList from './VirtualList.jsx';
 import { keyOf, artUrl, fmtTime, displayYear } from '../api.js';
 import { tt } from '../i18n.js';
@@ -6,18 +7,22 @@ import { IconMore, IconVol2 } from './icons.jsx';
 
 export default function SongsList({
   tracks, onPlay, onContext, artVersion, playingKey, playingIndex, onDelete,
-  showAlbum = true, reorderable = false, onReorder, listKey
+  showAlbum = true, reorderable = false, onReorder, onDropPlaylist, listKey
 }) {
   const [sel, setSel] = useState(() => new Set());
   const anchor = useRef(-1);
   const dragIdx = useRef(null);          // indices being dragged (multi-select aware)
   const [dropLine, setDropLine] = useState(-1);
   const wrapRef = useRef(null);
+  const gestureCleanup = useRef(null);
+  const suppressClick = useRef(false);
+  const [dragPreview, setDragPreview] = useState(null);
   const rowKey = (track, index) => track.plIndex == null
     ? keyOf(track)
     : `${keyOf(track)}:playlist-index:${track.plIndex}`;
 
   useEffect(() => { setSel(new Set()); anchor.current = -1; }, [tracks]);
+  useEffect(() => () => gestureCleanup.current?.(), [tracks, listKey]);
 
   // pressing anywhere outside the rows — or hitting Esc — clears the selection
   // (context menus and modals don't count — they act ON the selection)
@@ -92,6 +97,7 @@ export default function SongsList({
   });
 
   const click = (e, i) => {
+    if (suppressClick.current) { suppressClick.current = false; return; }
     const k = rowKey(tracks[i], i);
     setSel(prev => {
       const s = new Set(e.ctrlKey || e.metaKey ? prev : []);
@@ -137,6 +143,113 @@ export default function SongsList({
       JSON.stringify(list.map(t => ({ libId: t.libId, id: t.id, relpath: t.relpath }))));
     e.dataTransfer.effectAllowed = 'copyMove';
     dragIdx.current = idxs;
+  };
+
+  // Native drag-and-drop suppresses wheel events in Chromium. Playlist ordering
+  // uses pointer capture so wheel scrolling and virtual rows stay available.
+  const reorderDown = (event, index) => {
+    if (!reorderable || event.button !== 0 || event.pointerType === 'touch'
+      || event.target.closest('button') || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    gestureCleanup.current?.();
+    suppressClick.current = false;
+    const scroller = wrapRef.current.querySelector('.vlist');
+    const capture = wrapRef.current;
+    const pointerId = event.pointerId;
+    const start = { x: event.clientX, y: event.clientY };
+    let point = start;
+    let active = false;
+    let target = null;
+    let destination = -1;
+    let frame;
+    let previousTime;
+    const indices = sel.has(rowKey(tracks[index], index))
+      ? tracks.flatMap((track, i) => sel.has(rowKey(track, i)) ? [i] : []) : [index];
+    const updateTarget = () => {
+      const playlist = document.elementFromPoint(point.x, point.y)?.closest('[data-playlist-id]');
+      if (target !== playlist) {
+        target?.classList.remove('droptarget');
+        target = playlist;
+        target?.classList.add('droptarget');
+      }
+      const rect = scroller.getBoundingClientRect();
+      const inside = !target && point.x >= rect.left && point.x <= rect.right
+        && point.y >= rect.top && point.y <= rect.bottom;
+      destination = inside
+        ? Math.max(0, Math.min(tracks.length, Math.floor((point.y - rect.top + scroller.scrollTop) / 44))) : -1;
+      setDropLine(destination);
+    };
+    const tick = time => {
+      if (active) {
+        const rect = scroller.getBoundingClientRect();
+        const elapsed = previousTime == null ? 1 : Math.min(2, (time - previousTime) / 16.67);
+        if (!target && point.x >= rect.left && point.x <= rect.right) {
+          const depth = point.y < rect.top + 48 ? point.y - rect.top - 48
+            : point.y > rect.bottom - 48 ? point.y - rect.bottom + 48 : 0;
+          if (depth) scroller.scrollTop += Math.sign(depth) * Math.min(18, Math.abs(depth) * 0.3) * elapsed;
+        }
+        updateTarget();
+      }
+      previousTime = time;
+      frame = requestAnimationFrame(tick);
+    };
+    const move = e => {
+      if (e.pointerId !== pointerId) return;
+      point = { x: e.clientX, y: e.clientY };
+      if (!active && Math.hypot(point.x - start.x, point.y - start.y) < 5) return;
+      if (!active) {
+        active = true;
+        capture.setPointerCapture(pointerId);
+        frame = requestAnimationFrame(tick);
+      }
+      e.preventDefault();
+      setDragPreview({ ...point, title: tracks[index].title, count: indices.length });
+      updateTarget();
+    };
+    const wheel = e => {
+      if (!active) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 44 : e.deltaMode === 2 ? scroller.clientHeight : 1;
+      scroller.scrollTop += e.deltaY * unit;
+      updateTarget();
+    };
+    const cleanup = () => {
+      cancelAnimationFrame(frame);
+      target?.classList.remove('droptarget');
+      if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
+      window.removeEventListener('keydown', cancelKey, true);
+      window.removeEventListener('wheel', wheel, true);
+      gestureCleanup.current = null;
+      if (active) suppressClick.current = true;
+      setDragPreview(null);
+      setDropLine(-1);
+    };
+    const cancelKey = e => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cleanup();
+    };
+    const finish = e => {
+      if (e.pointerId !== pointerId) return;
+      if (active) {
+        point = { x: e.clientX, y: e.clientY };
+        updateTarget();
+        if (target) onDropPlaylist?.(target.dataset, indices.map(i => tracks[i]));
+        else if (destination >= 0 && !(indices.length === 1 && indices[0] === destination)) onReorder?.(indices, destination);
+      }
+      cleanup();
+    };
+    gestureCleanup.current = cleanup;
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
+    window.addEventListener('keydown', cancelKey, true);
+    window.addEventListener('wheel', wheel, { capture: true, passive: false });
   };
 
 
@@ -187,7 +300,8 @@ export default function SongsList({
           onClick={e => click(e, i)}
           onDoubleClick={() => !t.missing && onPlay(tracks, i)}
           onContextMenu={e => openMenu(e, i)}
-          draggable
+          draggable={!reorderable}
+          onPointerDown={e => reorderDown(e, i)}
           onDragStart={e => dragStart(e, i)}
           onDragOver={reorderable ? e => {
             if (dragIdx.current) { e.preventDefault(); e.stopPropagation(); setDropLine(i); }
@@ -218,6 +332,11 @@ export default function SongsList({
       );
       }} />
       </div>
+      {dragPreview && createPortal(
+        <div className="song-drag-preview" style={{ left: dragPreview.x + 14, top: dragPreview.y + 14 }}>
+          {dragPreview.title}{dragPreview.count > 1 ? ` (+${dragPreview.count - 1})` : ''}
+        </div>, document.body
+      )}
     </>
   );
 }

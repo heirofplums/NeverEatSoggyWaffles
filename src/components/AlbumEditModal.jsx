@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Modal from './Modal.jsx';
+import GenreInput from './GenreInput.jsx';
 import ArtEditor from './ArtEditor.jsx';
 import { api, artUrl } from '../api.js';
 import { tt } from '../i18n.js';
@@ -130,7 +131,7 @@ export default function AlbumEditModal({ album, artVersion, close, onSaved }) {
           </div>
           <div className="field">
             <label>{tt('장르', 'Genre')}</label>
-            <input list="dl-genre" value={form.genre} onChange={e => setForm(f => ({ ...f, genre: e.target.value }))} />
+            <GenreInput value={form.genre} onChange={e => setForm(f => ({ ...f, genre: e.target.value }))} />
           </div>
         </div>
         <div className="adv-toggle" onClick={() => setAdvanced(a => !a)}>

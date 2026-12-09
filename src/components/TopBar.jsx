@@ -62,6 +62,23 @@ export default function TopBar({
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
+  const volumeWheel = useRef({ volume: player.volume, onVolume });
+  volumeWheel.current = { volume: player.volume, onVolume };
+  useEffect(() => {
+    if (!(combineVolEq ? eqOpen : volOpen)) return;
+    const wheel = event => {
+      if (!event.deltaY || event.ctrlKey) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
+      const delta = Math.max(-5, Math.min(5, event.deltaY * unit / 100)) * 0.02;
+      const state = volumeWheel.current;
+      const next = Math.max(0, Math.min(1, state.volume - delta));
+      state.volume = next;
+      state.onVolume(next);
+    };
+    window.addEventListener('wheel', wheel, { passive: false });
+    return () => window.removeEventListener('wheel', wheel);
+  }, [combineVolEq, eqOpen, volOpen]);
   const [volExiting, setVolExiting] = useState(false);
   const [eqExiting, setEqExiting] = useState(false);
   const [exitingPanel, setExitingPanel] = useState(null);
@@ -121,7 +138,7 @@ export default function TopBar({
   }, [eqOpen]);
   useEffect(() => {
     if (firstWave.current) { firstWave.current = false; return; }
-    if (combineVolEq) setWaveTick(t => t + 1); // one ripple per open/close
+    if (!combineVolEq) setWaveTick(t => t + 1); // one ripple per open/close
   }, [eqOpen]); // eslint-disable-line
   const volRef = useRef(null);
   const eqRef = useRef(null);
@@ -256,12 +273,10 @@ export default function TopBar({
       <div key={combineVolEq ? 'combined' : 'split'} className={'vol-eq-set' + (combineVolEq ? ' combined' : '')}>
       {combineVolEq ? (
         <div className="pop-wrap" ref={eqRef}>
-          <button className={'btn-icon combined-eq-button' + (eqOpen ? ' on' : eqExiting ? ' exiting' : '')} title={tt('볼륨 및 이퀄라이저', 'Volume & Equalizer')}
+          <button className={'btn-icon panel-btn knob-panel-btn knob-button' + (eqOpen ? ' on' : eqExiting ? ' exiting' : '')} title={tt('볼륨 및 이퀄라이저', 'Volume & Equalizer')}
             onClick={openEq}>
-            <span className="combined-eq-stage">
-              <span className="combined-eq-enter-stage">
-                <span key={waveTick} className={'wave-anim' + (waveTick ? ' ripple' : '')}><IconWave size={19} /></span>
-              </span>
+            <span className="knob-stage">
+              <IconKnob size={17} className={'knob-anim' + (eqOpen ? ' open' : '')} />
             </span>
           </button>
           <PopAnim open={eqOpen}>
@@ -290,10 +305,12 @@ export default function TopBar({
             </PopAnim>
           </div>
           <div className="pop-wrap" ref={eqRef}>
-            <button className={'btn-icon panel-btn knob-panel-btn knob-button' + (eqOpen ? ' on' : eqExiting ? ' exiting' : '')} title={tt('이퀄라이저', 'Equalizer')}
+            <button className={'btn-icon wave-panel-button' + (eqOpen ? ' on' : eqExiting ? ' exiting' : '')} title={tt('이퀄라이저', 'Equalizer')}
               onClick={openEq}>
-              <span className="knob-stage">
-                <IconKnob size={17} className={'knob-anim' + (eqOpen ? ' open' : '')} />
+              <span className="wave-panel-stage">
+                <span className="wave-enter-stage">
+                  <span key={waveTick} className={'wave-anim' + (waveTick ? ' ripple' : '')}><IconWave size={19} /></span>
+                </span>
               </span>
             </button>
             <PopAnim open={eqOpen}>

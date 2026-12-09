@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { artKeyUrl } from '../api.js';
 import { tt } from '../i18n.js';
 import {
@@ -47,6 +48,9 @@ export default function Sidebar({
   const [collapsed, setCollapsed] = useState(collapsedInit);
   const [custOpen, setCustOpen] = useState(false);
   const custRef = useRef(null);
+  const custMenuRef = useRef(null);
+  const [custBox, setCustBox] = useState(null);
+  const previousSections = useRef(sections);
 
   // Detail views keep their parent section highlighted, so the nav indicator
   // never disappears (e.g. opening an album from the grid still marks Albums).
@@ -54,16 +58,44 @@ export default function Sidebar({
 
   useEffect(() => {
     if (!custOpen) return;
-    const onDown = e => { if (custRef.current && !custRef.current.contains(e.target)) setCustOpen(false); };
+    const onDown = e => {
+      if (!custRef.current?.contains(e.target) && !custMenuRef.current?.contains(e.target)) setCustOpen(false);
+    };
+    const onKey = e => { if (e.key === 'Escape') setCustOpen(false); };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [custOpen]);
+
+  useLayoutEffect(() => {
+    if (!custOpen || mini) return;
+    const place = () => {
+      const rect = custRef.current.getBoundingClientRect();
+      const height = custMenuRef.current?.offsetHeight || 240;
+      setCustBox({
+        left: Math.max(8, Math.min(rect.right - 180, window.innerWidth - 188)),
+        top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - height - 8))
+      });
+    };
+    place();
+    window.addEventListener('resize', place);
+    document.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      document.removeEventListener('scroll', place, true);
+    };
+  }, [custOpen, sections, mini]);
 
   // Sliding highlight: track the active nav item's box so a springy pill can
   // glide to it (see .nav-hl). Recomputed whenever the layout/selection changes.
   const scrollRef = useRef(null);
   const [hl, setHl] = useState(null);
   useLayoutEffect(() => {
+    const layoutChanged = previousSections.current !== sections;
+    previousSections.current = sections;
     const sc = scrollRef.current;
     if (!sc) return;
     const el = sc.querySelector('.side-item.active');
@@ -73,7 +105,7 @@ export default function Sidebar({
           top: el.offsetTop,
           height: el.offsetHeight,
           visible: true,
-          snap: !previous || previous.visible === false
+          snap: layoutChanged || !previous || previous.visible === false
         };
       }
       return previous ? { ...previous, visible: false, snap: true } : null;
@@ -130,7 +162,7 @@ export default function Sidebar({
             </button>
           )}
           <div style={{ flex: 1 }} />
-          <button className="mini-btn" title={tt('설정', 'Settings')} onMouseDown={onOpenSettings}>
+          <button className="mini-btn settings-button" title={tt('설정', 'Settings')} onMouseDown={onOpenSettings}>
             <span className={'gear-ico' + (settingsOpen ? ' open' : '')}><IconGear size={19} /></span>
           </button>
         </div>
@@ -167,8 +199,9 @@ export default function Sidebar({
                 onMouseDown={e => { e.stopPropagation(); setCustOpen(o => !o); }}>
                 <IconMore size={17} />
               </button>
-              {custOpen && (
-                <div className="side-pop" onMouseDown={e => e.stopPropagation()}>
+              {custOpen && createPortal(
+                <div ref={custMenuRef} className="side-pop" style={{ ...custBox, visibility: custBox ? 'visible' : 'hidden' }}
+                  onMouseDown={e => e.stopPropagation()}>
                   <div className="side-pop-title">{tt('표시할 항목', 'Show in sidebar')}</div>
                   {SECTION_DEFS.map(([key, label]) => (
                     <label key={key} className="side-pop-item">
@@ -177,7 +210,7 @@ export default function Sidebar({
                       {label}
                     </label>
                   ))}
-                </div>
+                </div>, document.body
               )}
             </span>
           }>
@@ -211,7 +244,7 @@ export default function Sidebar({
               const active = view.type === 'playlist' && view.plId === p.id && view.libId === p.libId;
               const dk = p.libId + p.id;
               return (
-                <div key={dk}
+                <div key={dk} data-playlist-lib={p.libId} data-playlist-id={p.id}
                   className={'side-item' + (active ? ' active' : '') + (dropId === dk ? ' droptarget' : '')}
                   onMouseDown={() => setView({ type: 'playlist', libId: p.libId, plId: p.id })}
                   title={p.name}
@@ -250,7 +283,7 @@ export default function Sidebar({
       )}
       <div className="side-foot">
         <button className="btn" style={{ flex: 1 }} onClick={onAddFolder}>＋ {tt('폴더 추가', 'Add Folder')}</button>
-        <button className="btn" title={tt('설정', 'Settings')} onClick={onOpenSettings}
+        <button className="btn settings-button" title={tt('설정', 'Settings')} onClick={onOpenSettings}
           style={{ display: 'inline-flex', alignItems: 'center' }}>
           <span className={'gear-ico' + (settingsOpen ? ' open' : '')}><IconGear /></span></button>
       </div>

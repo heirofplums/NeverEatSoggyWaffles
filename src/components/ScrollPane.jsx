@@ -7,6 +7,7 @@ import React, { useRef, useState, useEffect, useCallback } from 'react';
  */
 export default function ScrollPane({ className = '', children, innerRef, onScroll, smoothThumb = false, hideBar = false }) {
   const ref = useRef(null);
+  const trackRef = useRef(null);
   const [bar, setBar] = useState({ top: 0, h: 0, visible: false });
   const [pressed, setPressed] = useState(false);
 
@@ -18,9 +19,11 @@ export default function ScrollPane({ className = '', children, innerRef, onScrol
       setBar(b => (b.visible ? { top: 0, h: 0, ch: clientHeight, visible: false } : b));
       return;
     }
-    const h = Math.max(34, (clientHeight * clientHeight) / scrollHeight);
-    const top = (clientHeight - h) * (scrollTop / (scrollHeight - clientHeight));
-    setBar({ top, h, ch: clientHeight, visible: true });
+    const ch = trackRef.current?.clientHeight || 0;
+    const h = Math.min(ch, Math.max(34, (ch * clientHeight) / scrollHeight));
+    const progress = Math.max(0, Math.min(1, scrollTop / (scrollHeight - clientHeight)));
+    const top = (ch - h) * progress;
+    setBar({ top, h, ch, visible: true });
   }, []);
 
   useEffect(() => {
@@ -47,7 +50,7 @@ export default function ScrollPane({ className = '', children, innerRef, onScrol
     const startTop = el.scrollTop;
     const barH = bar.h;
     const mv = ev => {
-      const ratio = (el.scrollHeight - el.clientHeight) / Math.max(1, el.clientHeight - barH);
+      const ratio = (el.scrollHeight - el.clientHeight) / Math.max(1, trackRef.current.clientHeight - barH);
       el.scrollTop = startTop + (ev.clientY - startY) * ratio;
     };
     const up = () => {
@@ -72,19 +75,18 @@ export default function ScrollPane({ className = '', children, innerRef, onScrol
         onScroll={e => { update(); onScroll && onScroll(e); }}>
         {children}
       </div>
-      {bar.visible && !hideBar && (
-        <div className="osb-track" onMouseDown={trackDown}>
-          <div className={'osb-thumb' + (pressed ? ' pressed' : '') + (smoothThumb && !pressed ? ' smooth' : '')}
-            style={{
-              top: bar.top,
-              height: bar.h,
-              // never stretch past an edge the thumb is already touching
-              transformOrigin: bar.top <= 3 ? 'center top'
-                : (bar.top + bar.h >= (bar.ch || 0) - 3 ? 'center bottom' : 'center')
-            }}
-            onMouseDown={thumbDown} />
-        </div>
-      )}
+      <div ref={trackRef} className="osb-track" onMouseDown={trackDown}
+        style={{ visibility: bar.visible && !hideBar ? 'visible' : 'hidden' }}>
+        <div className={'osb-thumb' + (pressed ? ' pressed' : '') + (smoothThumb && !pressed ? ' smooth' : '')}
+          style={{
+            top: bar.top,
+            height: bar.h,
+            // never stretch past an edge the thumb is already touching
+            transformOrigin: bar.top <= 3 ? 'center top'
+              : (bar.top + bar.h >= (bar.ch || 0) - 3 ? 'center bottom' : 'center')
+          }}
+          onMouseDown={thumbDown} />
+      </div>
     </div>
   );
 }

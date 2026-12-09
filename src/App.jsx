@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { api, keyOf, mediaUrl, artUrl } from './api.js';
 import { setLang, tt } from './i18n.js';
 import { schemeIdFor } from './schemes.js';
+import { searchKey } from './search.js';
 import Sidebar from './components/Sidebar.jsx';
 import TopBar from './components/TopBar.jsx';
 import SearchSort from './components/SearchSort.jsx';
@@ -1098,13 +1099,13 @@ export default function App() {
   });
 
   // ---- derived data ----
-  const q = search.trim().toLowerCase();
+  const q = searchKey(search);
   const filteredBase = useMemo(() => {
     if (!q) return tracks;
     return tracks.filter(t =>
-      (t.title || '').toLowerCase().includes(q) ||
-      (t.artist || '').toLowerCase().includes(q) ||
-      (t.album || '').toLowerCase().includes(q));
+      searchKey(t.title).includes(q) ||
+      searchKey(t.artist).includes(q) ||
+      searchKey(t.album).includes(q));
   }, [tracks, q]);
 
   const songsList = useMemo(() => sortTracks(filteredBase, sortFor('songs')), [filteredBase, sorts]);
@@ -1208,9 +1209,14 @@ export default function App() {
     navigate({ type: 'playlist', libId, plId: p.id, rename: true });
   };
 
-  const toggleSection = async key => {
-    const sidebar = { ...(settings.sidebar || DEFAULT_SECTIONS), [key]: !settings.sidebar?.[key] };
-    setSettings(await api.setSettings({ sidebar }));
+  const sidebarSave = useRef(Promise.resolve());
+  const toggleSection = key => {
+    const current = settingsRef.current.sidebar || DEFAULT_SECTIONS;
+    const sidebar = { ...current, [key]: !current[key] };
+    settingsRef.current = { ...settingsRef.current, sidebar };
+    setSettings(previous => ({ ...previous, sidebar }));
+    sidebarSave.current = sidebarSave.current.catch(() => {}).then(() => api.setSettings({ sidebar }));
+    sidebarSave.current.catch(() => showToast(tt('설정 저장 실패', 'Could not save settings')));
   };
 
   /** Remove from library (files stay on disk untouched). */
@@ -1486,6 +1492,10 @@ export default function App() {
     const pl = playlists.find(p => p.libId === view.libId && p.id === view.plId);
     content = pl ? (
       <PlaylistView playlist={pl} {...listProps}
+        onDropPlaylist={(target, list) => {
+          const destination = playlists.find(p => String(p.libId) === target.playlistLib && String(p.id) === target.playlistId);
+          if (destination) addTracksToPlaylist(destination, list);
+        }}
         openContext={openTrackContext}
         openOptions={(pos, items) => setCtxMenu({ x: pos.clientX, y: pos.clientY, items })}
         startRenaming={!!view.rename}

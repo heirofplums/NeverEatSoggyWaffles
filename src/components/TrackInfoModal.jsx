@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Modal from './Modal.jsx';
+import GenreInput from './GenreInput.jsx';
 import { api } from '../api.js';
 import { tt } from '../i18n.js';
 import { IconChevronR, IconChevronD } from './icons.jsx';
@@ -62,7 +63,9 @@ export default function TrackInfoModal({ track, close, onSaved }) {
   const input = (k, ko, en, full) => (
     <div key={k} className={'field' + (full ? ' full' : '')}>
       <label>{tt(ko, en)}</label>
-      <input list={DL[k]} value={form[k] ?? ''} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />
+      {k === 'genre'
+        ? <GenreInput value={form[k] ?? ''} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />
+        : <input list={DL[k]} value={form[k] ?? ''} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} />}
     </div>
   );
 

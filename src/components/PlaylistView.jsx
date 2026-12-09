@@ -7,7 +7,7 @@ import { IconMore, IconPlay, IconShuffle } from './icons.jsx';
 
 export default function PlaylistView({
   playlist, onPlay, openContext, openOptions, artVersion, playingKey,
-  playingTrack, playingSource, onChanged, onDeleted, showToast, startRenaming, onDeleteFiles
+  playingTrack, playingSource, onChanged, onDeleted, showToast, startRenaming, onDeleteFiles, onDropPlaylist
 }) {
   const playlistKey = `${playlist.libId}:${playlist.id}`;
   const loadSeq = useRef(0);
@@ -173,6 +173,7 @@ export default function PlaylistView({
           listKey={displayKey}
           reorderable={tracksReady}
           onReorder={tracksReady ? reorder : undefined}
+          onDropPlaylist={onDropPlaylist}
           onDelete={tracksReady ? removeSelected : undefined}
         />
       </div>
